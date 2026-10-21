@@ -1,0 +1,25 @@
+# Allow-list: ignore everything, then re-include only what belongs in the repo.
+# Private files (docker-compose.yml, .env, searxng/settings.yml, ...) and
+# backups (*.sql, docker-compose.yml_<date>, ...) therefore never get committed.
+*
+
+# Repository meta + documentation
+!.gitignore
+!README.md
+!/backup.sh
+
+# Templates without secrets (top level only)
+!/*.example
+!/.env.example
+
+# SearXNG: only the template, never the real settings.yml (contains secret_key)
+!/searxng/
+!/searxng/settings.yml.example
+
+# Safety net: never commit backups, dumps or env files, even if renamed to *.example
+*.sql
+*.sql.*
+*.bak
+*.dump
+*_[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*
+.env

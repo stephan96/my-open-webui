@@ -1,0 +1,57 @@
+# Minimal SearXNG configuration for Open WebUI
+# Location: ./searxng/settings.yml (relative to the docker-compose file)
+# Copy to settings.yml and set a random secret_key (openssl rand -hex 32).
+# With docker-compose.unified.yml.example, SEARXNG_SECRET from .env overrides it.
+use_default_settings:
+  engines:
+    # Only these engines stay active, all others are removed.
+    # Google delivers the best results, but occasionally blocks SearXNG
+    # (captcha -> engine suspended for 60-180s); DuckDuckGo serves as a robust fallback.
+    # Simply add further candidates if needed (e.g. wikipedia, startpage, mojeek).
+    keep_only:
+      - bing
+      - qwant
+      - brave
+      - mojeek
+      - duckduckgo
+      - wikipedia
+      - startpage
+
+#      - google
+#      - duckduckgo
+#      - startpage
+#      - brave
+#      - bing
+#      - mojeek
+#      - qwant
+
+engines:
+  - name: bing
+    disabled: false
+  - name: duckduckgo
+    disabled: false
+  - name: brave
+    disabled: false
+  - name: startpage
+    disabled: false
+  - name: mojeek
+    disabled: false
+  - name: qwant
+    disabled: false
+  - name: wikipedia
+    disabled: false
+
+server:
+  secret_key: "change-me"
+  # Rate limiter off: SearXNG is only queried internally by Open WebUI.
+  # Otherwise the limiter would block the parallel API requests as a bot.
+  limiter: false
+  image_proxy: true
+
+search:
+  formats:
+    - html
+    - json   # mandatory: Open WebUI queries the JSON API (otherwise HTTP 403)
+  suspended_times:
+    SearxEngineTooManyRequests: 600
+

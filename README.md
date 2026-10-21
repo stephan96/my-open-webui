@@ -1,0 +1,401 @@
+# Open WebUI – Local RAG & Chat Stack
+
+## Introduction
+
+This repository contains a self-hosted [Open WebUI](https://github.com/open-webui/open-webui)
+stack built with Docker Compose. It provides a local, private ChatGPT-style interface on
+top of [Ollama](https://ollama.com), with:
+
+- **Knowledge bases (RAG)**: upload documents (PDFs, scans, configs, ...). They are
+  converted by Docling, embedded by Ollama, stored in PostgreSQL/pgvector, and searched
+  with hybrid search (BM25 + vector) plus a reranker.
+- **Web search** through a private SearXNG metasearch instance.
+- **A sandboxed terminal** (Open Terminal) where the model can run commands.
+- **PostgreSQL + Redis** as a production-grade backend instead of the default SQLite.
+
+The stack is tuned for a mini PC (Geekom GT1 Mega, Core Ultra 9 185H, 16 cores,
+32 GB RAM, Ubuntu 26.04 LTS), optionally with an external GPU (AMD Radeon AI PRO R9700
+32 GB via Thunderbolt) that is used **by Ollama on the host**. The containers never
+access the GPU directly. The GPU/CPU choice only changes tuning values
+(see [GPU vs. CPU-only](#gpu-vs-cpu-only)).
+
+> The repository only contains **templates** (`*.example`). The real configuration
+> with passwords and keys is created locally from them and is excluded by `.gitignore`.
+
+## Table of Contents
+
+- [Introduction](#introduction)
+- [Architecture](#architecture)
+- [Repository Layout](#repository-layout)
+- [Building Blocks](#building-blocks)
+  - [Ollama (host, not a container)](#ollama-host-not-a-container)
+  - [open-webui](#open-webui)
+  - [postgres](#postgres)
+  - [redis](#redis)
+  - [docling](#docling)
+  - [searxng](#searxng)
+  - [open-terminal](#open-terminal)
+  - [Shared settings: network, volumes, logging](#shared-settings-network-volumes-logging)
+- [Getting Started](#getting-started)
+- [GPU vs. CPU-only](#gpu-vs-cpu-only)
+- [Configuration Notes](#configuration-notes)
+- [Operations](#operations)
+- [Backup & Restore](#backup--restore)
+- [Troubleshooting](#troubleshooting)
+
+## Architecture
+
+```mermaid
+flowchart LR
+    user([Browser]) -->|:3000| owui[open-webui]
+    owui --> pg[(postgres<br/>pgvector)]
+    owui --> redis[(redis)]
+    owui -->|document extraction| docling[docling]
+    owui -->|web search| searx[searxng]
+    owui -->|tool calls| term[open-terminal]
+    owui -->|chat + embeddings<br/>host.docker.internal:11434| ollama[[Ollama on host<br/>GPU or CPU]]
+    searx --> internet((Internet))
+```
+
+| Service         | Container             | Host port | Purpose                              |
+|-----------------|-----------------------|-----------|--------------------------------------|
+| `open-webui`    | `open-webui`          | 3000      | Web UI and API                       |
+| `postgres`      | `open-webui-postgres` | –         | Main DB and vector DB (pgvector)     |
+| `redis`         | `open-webui-redis`    | –         | App state, token revocation, WebSockets |
+| `docling`       | `open-webui-docling`  | 5001      | Document conversion / OCR (+ UI)     |
+| `searxng`       | `open-webui-searxng`  | 8081      | Private metasearch for web search    |
+| `open-terminal` | `open-terminal`       | 8000      | Sandboxed shell for the model        |
+| Ollama (host)   | –                     | 11434     | LLM inference and embeddings         |
+
+## Repository Layout
+
+| File                                   | In repo | Description |
+|----------------------------------------|:-------:|-------------|
+| `docker-compose.yml.example`           | yes     | Template of the current (GPU) setup, secrets as `${VARIABLES}` |
+| `docker-compose.unified.yml.example`   | yes     | One compose file for **both** GPU and CPU-only, profile via `.env` |
+| `.env.example`                         | yes     | Template for secrets and the hardware profile |
+| `searxng/settings.yml.example`         | yes     | SearXNG template (without `secret_key`) |
+| `backup.sh`                            | yes     | Backup and restore script for the whole stack (interactive / cron) |
+| `docker-compose.yml`                   | **no**  | Local, real compose file |
+| `docker-compose.yml.no_gpu`            | **no**  | Older local variant for CPU-only (superseded by the unified file) |
+| `.env`, `searxng/settings.yml`         | **no**  | Local secrets |
+| `*.sql`, `docker-compose.yml_<date>`   | **no**  | Backups |
+
+## Building Blocks
+
+### Ollama (host, not a container)
+
+Ollama runs directly on the Ubuntu host so it can use the GPU (ROCm) without passing
+the GPU into Docker. Open WebUI reaches it through `host.docker.internal:11434`
+(mapped via `extra_hosts: host-gateway`).
+
+Requirements on the host:
+
+- Ollama must listen on all interfaces: `OLLAMA_HOST=0.0.0.0` (e.g. in a systemd override).
+- Pull the models used by the stack:
+  ```bash
+  ollama pull bge-m3              # embeddings (gpu profile)
+  ollama pull qwen3-embedding:0.6b  # embeddings (cpu profile)
+  ollama pull qwen3:1.7b          # task model (titles, tags, search queries)
+  # plus your chat model(s), e.g. a gemma/qwen variant that fits your VRAM/RAM
+  ```
+
+### open-webui
+
+Image: `ghcr.io/open-webui/open-webui:<version>` (pinned, currently `v0.11.3`).
+
+The central application: the web UI, user management, chats, knowledge bases, and the
+RAG pipeline. It waits for postgres, redis, docling, and searxng to be *healthy*
+before it starts. Main settings:
+
+| Area | Settings |
+|------|----------|
+| LLM backend | `OLLAMA_BASE_URL` → Ollama on the host |
+| Database | `DATABASE_URL` → postgres |
+| Vector DB | `VECTOR_DB=pgvector`, HNSW index, vector length 1024 (= embedding dimension) |
+| Extraction | `CONTENT_EXTRACTION_ENGINE=docling`. `DOCLING_PARAMS`: OCR with Tesseract (`deu`, `eng`) only for scans (`force_ocr=false`), accurate table mode |
+| Chunking | token splitter + Markdown header splitter, chunk size/overlap per profile |
+| Retrieval | hybrid search (BM25 + vector), reranker `BAAI/bge-reranker-v2-m3` (runs on CPU inside the container), top-K per profile |
+| Embeddings | via Ollama (`bge-m3` or `qwen3-embedding:0.6b`) with batching |
+| Agentic RAG | `ENABLE_KB_EXEC=true`: the model can grep/find/cat across knowledge base files |
+| Web search | SearXNG, 3 results. "Fast mode" (`BYPASS_WEB_SEARCH_*=true`) passes snippets directly to the model |
+| Redis | `REDIS_URL` (DB 0: app state and token revocation), WebSocket manager on DB 1 |
+| Task model | `qwen3:1.7b` for titles/tags/search queries. Follow-up and autocomplete are off |
+
+Data volume: `openwebui_v2_data` → `/app/backend/data` (uploads, cache, reranker model).
+
+### postgres
+
+Image: `pgvector/pgvector:pg17`: PostgreSQL 17 with the
+[pgvector](https://github.com/pgvector/pgvector) extension.
+
+Postgres serves as **both** the main Open WebUI database (users, chats, settings) and the
+vector store for knowledge-base embeddings, so one database covers everything. Open WebUI
+creates the extension automatically (`PGVECTOR_CREATE_EXTENSION=true`).
+
+Tuning: stock Postgres is configured for minimal hardware (128 MB `shared_buffers`).
+The `command:` raises `shared_buffers`, `effective_cache_size`, `maintenance_work_mem`
+(speeds up HNSW index builds when re-indexing) and `work_mem`, enables parallel workers,
+and disables JIT (it does not help short OLTP/vector queries). `shm_size: 1g` is needed for
+parallel queries. The port is not published; Postgres is only reachable inside the
+Docker network.
+
+Data volume: `openwebui_v2_postgres_data`.
+
+### redis
+
+Image: `redis:7-alpine`.
+
+Open WebUI uses Redis for shared app state, **JWT token revocation** (without `REDIS_URL`,
+a logout does not invalidate the token), and as the WebSocket manager.
+
+- `--maxmemory-policy noeviction`: Redis holds state, not a cache. An `allkeys-*`
+  policy could evict revocation entries and "revive" logged-out tokens.
+- `--maxclients 10000 --timeout 1800`: prevents the slow buildup of idle
+  connections ("max number of clients reached"). Open WebUI checks pooled connections
+  every 60 s (`REDIS_HEALTH_CHECK_INTERVAL`).
+- Persistence: AOF (`--appendonly yes`) plus RDB snapshots (`--save 30 1`).
+
+Data volume: `openwebui_v2_redis_data`.
+
+### docling
+
+Image: `quay.io/docling-project/docling-serve:latest`.
+
+[Docling](https://github.com/docling-project/docling) converts uploaded documents
+(PDF, Office, images) to structured Markdown, including tables and OCR for scanned
+pages. It replaces Apache Tika, which was removed.
+
+- `mem_limit` (12–14 GB) protects the host from OOM on large OCR jobs.
+- 2 conversion workers × 6–7 threads (`OMP_NUM_THREADS`/`MKL_NUM_THREADS`) so that
+  cores remain for Postgres, the reranker, and (CPU profile) Ollama.
+- `UVICORN_WORKERS` **must stay at 1**: there is no shared task state between workers,
+  so more workers cause "Task Not Found"/404 errors.
+- `DOCLING_SERVE_MAX_SYNC_WAIT=3600`: allows long conversions of big documents.
+- Port 5001 is only published for the Docling web UI (`DOCLING_SERVE_ENABLE_UI`) and
+  can be removed if you don't use it.
+
+### searxng
+
+Image: `searxng/searxng:latest`.
+
+A private [SearXNG](https://github.com/searxng/searxng) metasearch engine that Open
+WebUI queries for web search via `http://searxng:8080/search?q=<query>`.
+Configuration lives in `./searxng/settings.yml` (mounted to `/etc/searxng`):
+
+- Only a curated set of engines is active (bing, qwant, brave, mojeek, duckduckgo,
+  wikipedia, startpage). Google is disabled because it often answers with captchas.
+- The **JSON format must be enabled**, otherwise Open WebUI gets HTTP 403.
+- The rate limiter is off: only Open WebUI queries it, and the limiter would block its
+  parallel requests as a bot.
+- Engines that hit rate limits are suspended for 600 s.
+- The container runs with all capabilities dropped except `CHOWN`, `SETGID`, `SETUID`.
+
+The UI is available at `http://<host>:8081`. Set `SEARXNG_BASE_URL` to your host IP for
+correct links.
+
+### open-terminal
+
+Image: `ghcr.io/open-webui/open-terminal`.
+
+A sandboxed shell that Open WebUI can give to the model as a tool, for example to
+run code or install packages with apt/pip/npm.
+
+- **No Docker socket is mounted**: commands run isolated inside the container, with no
+  access to the host or other containers. Internet access is available.
+- Limited to 4 GB RAM. The home directory persists in `openwebui_v2_terminal_data`.
+- Secured by `OPEN_TERMINAL_API_KEY`. The same key must be entered in Open WebUI under
+  *Admin → Settings → Integrations → Open Terminal*.
+- API docs: `http://<host>:8000/docs`.
+
+### Shared settings: network, volumes, logging
+
+- **Network**: all services share the bridge network `openwebui-net` and reach each other
+  by service name (`postgres`, `redis`, `docling`, ...).
+- **Volumes**: `openwebui_v2_data`, `openwebui_v2_postgres_data`,
+  `openwebui_v2_redis_data`, `openwebui_v2_terminal_data` (named Docker volumes).
+- **Logging**: a shared `x-logging` anchor limits each container to 3 × 10 MB of JSON logs.
+- **Health checks**: every service has one, and `open-webui` only starts when its
+  dependencies are healthy.
+
+## Getting Started
+
+1. Prepare Ollama on the host (see [Ollama](#ollama-host-not-a-container)).
+2. Create the local configuration from the templates:
+   ```bash
+   cp docker-compose.unified.yml.example docker-compose.yml   # or docker-compose.yml.example
+   cp .env.example .env
+   cp searxng/settings.yml.example searxng/settings.yml
+   ```
+3. Edit `.env`: set every `change-me` value (e.g. `openssl rand -hex 32`) and choose the
+   hardware profile. Also replace `secret_key` in `searxng/settings.yml`.
+4. Check and start:
+   ```bash
+   docker compose config     # shows the rendered configuration
+   docker compose up -d
+   docker compose ps         # all services should become "healthy"
+   ```
+5. Open `http://<host>:3000`. The first account you register becomes the admin.
+6. Enter the Open Terminal key under *Admin → Settings → Integrations*.
+
+## GPU vs. CPU-only
+
+Ollama runs on the host in both setups, so the containers are the same. Only the
+resource tuning differs:
+
+| Setting | gpu | cpu | Why |
+|---------|-----|-----|-----|
+| Postgres `shared_buffers` / `effective_cache_size` | 3GB / 12GB | 2GB / 6GB | with a GPU, models live in VRAM and RAM is free |
+| Postgres `maintenance_work_mem` / `work_mem` | 2GB / 48MB | 1GB / 32MB | same |
+| Docling `mem_limit` / threads | 14g / 7 | 12g / 6 | CPU and RAM are free with a GPU |
+| `CHUNK_SIZE` / `CHUNK_OVERLAP` / `RAG_TOP_K` | 600 / 80 / 10 | 1000 / 100 / 6 | big models allow more context; ~8B models need less |
+| `RAG_EMBEDDING_MODEL` / batch | bge-m3 / 64 | qwen3-embedding:0.6b / 32 | stronger vs. lighter embeddings |
+| Title and tag generation | on | off | saves Ollama load on CPU |
+
+With `docker-compose.unified.yml.example`, all of these are variables. Keep **exactly
+one** of the two blocks in `.env` active (the gpu values are also the defaults in the
+compose file). Then recreate the containers with `docker compose up -d`.
+
+> **Switching profiles changes the embedding model.** Re-index all knowledge bases
+> afterwards: vectors from different models are not comparable, even though both
+> have 1024 dimensions.
+
+## Configuration Notes
+
+- **PersistentConfig**: Open WebUI stores many settings (RAG, web search, task model, ...)
+  in the database on first start. Later changes in the compose file then **do not take
+  effect automatically**. Change them in *Admin → Settings*, or set
+  `ENABLE_PERSISTENT_CONFIG: "false"` for compose-driven operation.
+- **Passwords in URLs**: `POSTGRES_PASSWORD` is embedded in `DATABASE_URL` and
+  `PGVECTOR_DB_URL`. Avoid `@ : / ? # %` or URL-encode them.
+- **Image versions**: `open-webui` is pinned. Read the release notes before raising the
+  version. `docling`, `searxng`, and `open-terminal` use `latest`.
+
+## Operations
+
+```bash
+# Logs
+docker compose logs -f open-webui
+
+# Update images and restart
+docker compose pull && docker compose up -d
+
+```
+
+## Backup & Restore
+
+`backup.sh` backs up the whole stack while it is running, and restores it into the
+original folder or a new one ([Restore](#restore)):
+
+| Component  | What                                                         | File |
+|------------|--------------------------------------------------------------|------|
+| `db`       | PostgreSQL dump (`pg_dump -Fc`, consistent while running, verified with `pg_restore -l`) | `postgres.dump` |
+| `data`     | Open WebUI volume (uploads, cache, reranker model)           | `openwebui_data.tar.zst` |
+| `redis`    | Redis volume, after a synchronous `SAVE`                     | `redis_data.tar.zst` |
+| `terminal` | Open Terminal home volume                                    | `terminal_data.tar.zst` |
+| `config`   | Stack folder incl. `.env`, compose files, `searxng/settings.yml` (without `*.sql` and `.git`) | `config.tar.zst` |
+
+The raw Postgres volume is not copied; the dump is the consistent backup of it.
+Every run creates `stack_<YYYY-MM-DD_HHMMSS>/` in the target directory (default
+`~/backup/openwebui-backup`) with a `MANIFEST.txt` (image versions, sizes, restore
+commands) and `SHA256SUMS`. Backups contain secrets, so files are created with mode 600.
+
+**Interactive mode** (the default on a terminal): a menu to toggle components, change the
+target, retention, and the stop option, followed by a confirmation.
+
+```bash
+./backup.sh
+```
+
+**Unattended mode** (the default without a terminal): no questions. It also logs to
+`<target>/backup.log`, uses a lock so two runs can't overlap, and returns a non-zero
+exit code on failure.
+
+```bash
+./backup.sh --unattended                      # everything, keep 14 backups
+./backup.sh -u --keep 30 --dir /mnt/nas/owui  # other target / retention
+./backup.sh -u --skip data                    # without the large data volume
+./backup.sh -u --only db,config
+./backup.sh -u --stop   # stop open-webui + open-terminal for a fully consistent DB + uploads pair
+```
+
+Cron example (daily at 03:30, `crontab -e`):
+
+```cron
+30 3 * * * /home/stephan/docker/open-webui-claude/backup.sh --unattended
+```
+
+Retention (`--keep N`, default 14, `0` = keep all) only deletes directories named
+`stack_*` that the script created. Failed runs stay as `stack_*.incomplete` and are
+cleaned up by the next successful run.
+
+If postgres is not running (e.g. the stack is stopped), the dump is created through a
+temporary postgres container on the data volume.
+
+### Restore
+
+```bash
+./backup.sh --list                 # available backups
+./backup.sh --restore              # interactive: pick backup, components, target
+```
+
+The interactive restore asks for the backup (newest first), the components, and the
+target:
+
+- **Original folder** (from `MANIFEST.txt`). The current stack is backed up first into
+  `<backup-dir>/pre-restore/` (the last 5 are kept). Then it is stopped with
+  `docker compose down` (volumes are kept), the volumes are wiped and refilled, and the
+  database is restored.
+- **New folder / location**, on this host or another one. The config is unpacked into
+  the new folder and gets its **own volumes**, because Compose derives the volume names
+  from the folder name (`<folder>_openwebui_v2_data`, ...). If volumes with that name
+  already contain data (the same folder name as an existing stack), the script asks for
+  a different project name and writes it as `COMPOSE_PROJECT_NAME` into the target `.env`.
+
+Before anything is changed, the plan is shown and must be confirmed by typing `restore`.
+Unattended restores need `--yes`:
+
+```bash
+# Newest backup back into the original folder, then start the stack
+./backup.sh --restore -u -y --start
+
+# Specific backup into a new folder with its own project name
+./backup.sh --restore stack_2026-10-21_114553 -u -y \
+    --target /srv/open-webui-copy --project-name owui-copy
+
+# Only the database
+./backup.sh --restore -u -y --only db
+```
+
+How the restore works:
+
+- Checksums (`SHA256SUMS`) are verified first. A damaged backup is rejected before
+  anything is changed.
+- Config and volumes are extracted as root in a helper container (the local redis image),
+  so ownership is kept (e.g. `searxng/` belongs to the SearXNG container user). Config
+  files are overwritten; files that are not in the backup stay in place.
+- The database is restored with `pg_restore --exit-on-error` into a **fresh** postgres
+  volume through a temporary postgres container (not Compose). This also works while
+  another stack with the same container names is running.
+- **Running a copy next to the original:** the compose file has fixed `container_name`
+  entries and host ports. A restored copy can't start while the original runs, so the
+  script reports the conflict and doesn't start it. Stop the original, or change
+  `container_name` and ports in the copy's `docker-compose.yml`.
+- In a new location, also check `SEARXNG_BASE_URL` and the URLs/ports you use to reach
+  Open WebUI.
+
+Keep copies of the backups off this machine (NAS, external disk). A backup on the
+same disk does not protect against disk failure.
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---------|-------------|
+| Open WebUI cannot reach Ollama | Set `OLLAMA_HOST=0.0.0.0` on the host and restart Ollama. Check the firewall for port 11434 from the Docker bridge |
+| Web search returns HTTP 403 | `json` is missing under `search.formats` in `searxng/settings.yml` |
+| Web search returns no results | An engine is suspended (captcha/rate limit). Check `docker compose logs searxng` |
+| Docling "Task Not Found" / 404 | `UVICORN_WORKERS` of docling is not 1 |
+| Docling container restarts on large PDFs | `mem_limit` reached. Raise it, or use `"table_mode": "fast"` in `DOCLING_PARAMS` |
+| Redis "max number of clients reached" | Make sure `--maxclients`/`--timeout` and `REDIS_HEALTH_CHECK_INTERVAL` are set |
+| Compose changes have no effect | PersistentConfig, see [Configuration Notes](#configuration-notes) |
+| Poor RAG results after model change | Re-index the knowledge bases |
