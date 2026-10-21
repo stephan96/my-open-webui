@@ -1,7 +1,7 @@
 # TEMPLATE - copy to docker-compose.yml and create .env from .env.example:
 #   cp docker-compose.yml.example docker-compose.yml
 #   cp .env.example .env        # then fill in the secrets
-#   cp searxng/settings.yml.example searxng/settings.yml
+#   mkdir -p searxng && cp templates/searxng/settings.yml.example searxng/settings.yml
 #
 # Optimized for: Geekom GT1 Mega (Core Ultra 9 185H, 32 GB RAM) + eGPU
 #                AMD Radeon AI PRO R9700 32 GB (gfx1201, ROCm) via Razer Core X V2 (TB4)

@@ -13,9 +13,12 @@
 !/*.example
 !/.env.example
 
-# SearXNG: only the template, never the real settings.yml (contains secret_key)
-!/searxng/
-!/searxng/settings.yml.example
+# Templates in subfolders. The SearXNG template lives here and NOT in searxng/:
+# the SearXNG container takes ownership of searxng/ at startup, so git could no
+# longer write or delete files there (breaks checkout/rebase/pull).
+!/templates/
+!/templates/**/
+!/templates/**/*.example
 
 # Safety net: never commit backups, dumps or env files, even if renamed to *.example
 *.sql

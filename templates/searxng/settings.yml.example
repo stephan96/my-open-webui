@@ -1,6 +1,6 @@
 # Minimal SearXNG configuration for Open WebUI
 # Location: ./searxng/settings.yml (relative to the docker-compose file)
-# Copy to settings.yml and set a random secret_key (openssl rand -hex 32).
+# Copy to ./searxng/settings.yml and set a random secret_key (openssl rand -hex 32).
 # With docker-compose.unified.yml.example, SEARXNG_SECRET from .env overrides it.
 use_default_settings:
   engines:

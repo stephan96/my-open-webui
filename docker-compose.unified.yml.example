@@ -11,7 +11,7 @@
 # Usage:
 #   cp docker-compose.unified.yml.example docker-compose.yml
 #   cp .env.example .env        # fill in the secrets, enable the gpu OR cpu block
-#   cp searxng/settings.yml.example searxng/settings.yml
+#   mkdir -p searxng && cp templates/searxng/settings.yml.example searxng/settings.yml
 #   docker compose config       # check the rendered values
 #   docker compose up -d
 #

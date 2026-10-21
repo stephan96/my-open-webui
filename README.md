@@ -74,7 +74,7 @@ flowchart LR
 | `docker-compose.yml.example`           | yes     | Template of the current (GPU) setup, secrets as `${VARIABLES}` |
 | `docker-compose.unified.yml.example`   | yes     | One compose file for **both** GPU and CPU-only, profile via `.env` |
 | `.env.example`                         | yes     | Template for secrets and the hardware profile |
-| `searxng/settings.yml.example`         | yes     | SearXNG template (without `secret_key`) |
+| `templates/searxng/settings.yml.example` | yes   | SearXNG template (without `secret_key`), copied to `searxng/settings.yml` |
 | `backup.sh`                            | yes     | Backup and restore script for the whole stack (interactive / cron) |
 | `docker-compose.yml`                   | **no**  | Local, real compose file |
 | `docker-compose.yml.no_gpu`            | **no**  | Older local variant for CPU-only (superseded by the unified file) |
@@ -225,10 +225,15 @@ run code or install packages with apt/pip/npm.
    ```bash
    cp docker-compose.unified.yml.example docker-compose.yml   # or docker-compose.yml.example
    cp .env.example .env
-   cp searxng/settings.yml.example searxng/settings.yml
+   mkdir -p searxng
+   cp templates/searxng/settings.yml.example searxng/settings.yml
    ```
 3. Edit `.env`: set every `change-me` value (e.g. `openssl rand -hex 32`) and choose the
    hardware profile. Also replace `secret_key` in `searxng/settings.yml`.
+
+   > The SearXNG container takes ownership of `searxng/` (UID 977) on its first start.
+   > After that, editing `searxng/settings.yml` needs `sudo`. That's why the template is
+   > kept in `templates/` and not in `searxng/`: git couldn't write there either.
 4. Check and start:
    ```bash
    docker compose config     # shows the rendered configuration
