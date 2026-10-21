@@ -6,6 +6,7 @@
 # Repository meta + documentation
 !.gitignore
 !README.md
+!LICENSE
 !/backup.sh
 
 # Templates without secrets (top level only)
