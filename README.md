@@ -13,11 +13,27 @@ top of [Ollama](https://ollama.com), with:
 - **A sandboxed terminal** (Open Terminal) where the model can run commands.
 - **PostgreSQL + Redis** as a production-grade backend instead of the default SQLite.
 
-The stack is tuned for a mini PC (Geekom GT1 Mega, Core Ultra 9 185H, 16 cores,
-32 GB RAM, Ubuntu 26.04 LTS), optionally with an external GPU (AMD Radeon AI PRO R9700
-32 GB via Thunderbolt) that is used **by Ollama on the host**. The containers never
-access the GPU directly. The GPU/CPU choice only changes tuning values
-(see [GPU vs. CPU-only](#gpu-vs-cpu-only)).
+The stack runs on a desktop with a GPU that is used **by Ollama on the host**
+(see [Hardware](#hardware)). The containers never access the GPU directly. The GPU/CPU
+choice only changes tuning values (see [GPU vs. CPU-only](#gpu-vs-cpu-only)).
+
+### Hardware
+
+| Component | Current host |
+|-----------|--------------|
+| Mainboard | ASUS ProArt X870E-Creator WiFi |
+| CPU       | AMD Ryzen 9 9950X (16 cores / 32 threads) |
+| RAM       | 64 GB DDR5 |
+| GPU       | AMD Radeon AI PRO R9700 32 GB (gfx1201, ROCm), direct PCIe 5.0 x16 slot |
+| OS        | Ubuntu 26.04 LTS |
+
+The CPU's integrated graphics (gfx1036, 2 GB shared memory) also shows up as ROCm
+device 1. Ollama ignores it on its own, so nothing needs to be configured.
+
+The stack previously ran on a mini PC (Geekom GT1 Mega, Core Ultra 9 185H, 32 GB RAM)
+with the R9700 as an external GPU in a Razer Core X V2 (Thunderbolt). That eGPU setup
+failed in November 2026; the card works fine in the PCIe slot. The gpu profile values
+are sized for the new host; the cpu profile still matches a 32 GB machine without GPU.
 
 > The repository only contains **templates** (`*.example`). The real configuration
 > with passwords and keys is created locally from them and is excluded by `.gitignore`.
@@ -25,6 +41,7 @@ access the GPU directly. The GPU/CPU choice only changes tuning values
 ## Table of Contents
 
 - [Introduction](#introduction)
+  - [Hardware](#hardware)
 - [Architecture](#architecture)
 - [Repository Layout](#repository-layout)
 - [Building Blocks](#building-blocks)
@@ -71,13 +88,12 @@ flowchart LR
 
 | File                                   | In repo | Description |
 |----------------------------------------|:-------:|-------------|
-| `docker-compose.yml.example`           | yes     | Template of the current (GPU) setup, secrets as `${VARIABLES}` |
-| `docker-compose.unified.yml.example`   | yes     | One compose file for **both** GPU and CPU-only, profile via `.env` |
+| `docker-compose.yml.example`           | yes     | Compose template for **both** GPU and CPU-only, profile via `.env` |
 | `.env.example`                         | yes     | Template for secrets and the hardware profile |
 | `templates/searxng/settings.yml.example` | yes   | SearXNG template (without `secret_key`), copied to `searxng/settings.yml` |
 | `backup.sh`                            | yes     | Backup and restore script for the whole stack (interactive / cron) |
 | `docker-compose.yml`                   | **no**  | Local, real compose file |
-| `docker-compose.yml.no_gpu`            | **no**  | Older local variant for CPU-only (superseded by the unified file) |
+| `docker-compose.yml.no_gpu`            | **no**  | Older local variant for CPU-only (superseded by `docker-compose.yml.example`) |
 | `.env`, `searxng/settings.yml`         | **no**  | Local secrets |
 | `*.sql`, `docker-compose.yml_<date>`   | **no**  | Backups |
 
@@ -102,7 +118,7 @@ Requirements on the host:
 
 ### open-webui
 
-Image: `ghcr.io/open-webui/open-webui:<version>` (pinned, currently `v0.11.3`).
+Image: `ghcr.io/open-webui/open-webui:<version>` (pinned, currently `v0.13.5`).
 
 The central application: the web UI, user management, chats, knowledge bases, and the
 RAG pipeline. It waits for postgres, redis, docling, and searxng to be *healthy*
@@ -115,7 +131,7 @@ before it starts. Main settings:
 | Vector DB | `VECTOR_DB=pgvector`, HNSW index, vector length 1024 (= embedding dimension) |
 | Extraction | `CONTENT_EXTRACTION_ENGINE=docling`. `DOCLING_PARAMS`: OCR with Tesseract (`deu`, `eng`) only for scans (`force_ocr=false`), accurate table mode |
 | Chunking | token splitter + Markdown header splitter, chunk size/overlap per profile |
-| Retrieval | hybrid search (BM25 + vector), reranker `BAAI/bge-reranker-v2-m3` (runs on CPU inside the container), top-K per profile |
+| Retrieval | hybrid search (BM25 + vector), reranker `BAAI/bge-reranker-v2-m3` (runs on CPU inside the container), top-K and reranker top-K per profile |
 | Embeddings | via Ollama (`bge-m3` or `qwen3-embedding:0.6b`) with batching |
 | Agentic RAG | `ENABLE_KB_EXEC=true`: the model can grep/find/cat across knowledge base files |
 | Web search | SearXNG, 3 results. "Fast mode" (`BYPASS_WEB_SEARCH_*=true`) passes snippets directly to the model |
@@ -136,7 +152,8 @@ creates the extension automatically (`PGVECTOR_CREATE_EXTENSION=true`).
 Tuning: stock Postgres is configured for minimal hardware (128 MB `shared_buffers`).
 The `command:` raises `shared_buffers`, `effective_cache_size`, `maintenance_work_mem`
 (speeds up HNSW index builds when re-indexing) and `work_mem`, enables parallel workers,
-and disables JIT (it does not help short OLTP/vector queries). `shm_size: 1g` is needed for
+sets `random_page_cost`/`effective_io_concurrency` for NVMe storage, and disables JIT
+(it does not help short OLTP/vector queries). `shm_size: 1g` is needed for
 parallel queries. The port is not published; Postgres is only reachable inside the
 Docker network.
 
@@ -166,9 +183,10 @@ Image: `quay.io/docling-project/docling-serve:latest`.
 (PDF, Office, images) to structured Markdown, including tables and OCR for scanned
 pages. It replaces Apache Tika, which was removed.
 
-- `mem_limit` (12–14 GB) protects the host from OOM on large OCR jobs.
-- 2 conversion workers × 6–7 threads (`OMP_NUM_THREADS`/`MKL_NUM_THREADS`) so that
-  cores remain for Postgres, the reranker, and (CPU profile) Ollama.
+- `mem_limit` (20 GB gpu, 12 GB cpu) protects the host from OOM on large OCR jobs.
+- 3 conversion workers × 5 threads on the 9950X (cpu profile: 2 × 6), set through
+  `DOCLING_SERVE_ENG_LOC_NUM_WORKERS` and `OMP_NUM_THREADS`/`MKL_NUM_THREADS`, so that
+  cores remain for Postgres, the reranker, and (cpu profile) Ollama.
 - `UVICORN_WORKERS` **must stay at 1**: there is no shared task state between workers,
   so more workers cause "Task Not Found"/404 errors.
 - `DOCLING_SERVE_MAX_SYNC_WAIT=3600`: allows long conversions of big documents.
@@ -223,7 +241,7 @@ run code or install packages with apt/pip/npm.
 1. Prepare Ollama on the host (see [Ollama](#ollama-host-not-a-container)).
 2. Create the local configuration from the templates:
    ```bash
-   cp docker-compose.unified.yml.example docker-compose.yml   # or docker-compose.yml.example
+   cp docker-compose.yml.example docker-compose.yml
    cp .env.example .env
    mkdir -p searxng
    cp templates/searxng/settings.yml.example searxng/settings.yml
@@ -250,14 +268,15 @@ resource tuning differs:
 
 | Setting | gpu | cpu | Why |
 |---------|-----|-----|-----|
-| Postgres `shared_buffers` / `effective_cache_size` | 3GB / 12GB | 2GB / 6GB | with a GPU, models live in VRAM and RAM is free |
+| Postgres `shared_buffers` / `effective_cache_size` | 3GB / 24GB | 2GB / 6GB | with a GPU, models live in VRAM and RAM is free (64 GB host) |
 | Postgres `maintenance_work_mem` / `work_mem` | 2GB / 48MB | 1GB / 32MB | same |
-| Docling `mem_limit` / threads | 14g / 7 | 12g / 6 | CPU and RAM are free with a GPU |
-| `CHUNK_SIZE` / `CHUNK_OVERLAP` / `RAG_TOP_K` | 600 / 80 / 10 | 1000 / 100 / 6 | big models allow more context; ~8B models need less |
+| Docling `mem_limit` / workers × threads | 20g / 3 × 5 | 12g / 2 × 6 | CPU and RAM are free with a GPU |
+| `CHUNK_SIZE` / `CHUNK_OVERLAP` | 600 / 80 | 1000 / 100 | smaller chunks keep config stanzas focused |
+| `RAG_TOP_K` / `RAG_TOP_K_RERANKER` | 20 / 10 | 6 / 6 | big models allow more context; ~8B models need less |
 | `RAG_EMBEDDING_MODEL` / batch | bge-m3 / 64 | qwen3-embedding:0.6b / 32 | stronger vs. lighter embeddings |
 | Title and tag generation | on | off | saves Ollama load on CPU |
 
-With `docker-compose.unified.yml.example`, all of these are variables. Keep **exactly
+In the compose template, all of these are variables. Keep **exactly
 one** of the two blocks in `.env` active (the gpu values are also the defaults in the
 compose file). Then recreate the containers with `docker compose up -d`.
 
