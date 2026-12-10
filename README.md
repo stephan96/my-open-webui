@@ -62,27 +62,20 @@ are sized for the new host; the cpu profile still matches a 32 GB machine withou
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    user([Browser]) -->|:3000| owui[open-webui]
-    owui --> pg[(postgres<br/>pgvector)]
-    owui --> redis[(redis)]
-    owui -->|document extraction| docling[docling]
-    owui -->|web search| searx[searxng]
-    owui -->|tool calls| term[open-terminal]
-    owui -->|chat + embeddings<br/>host.docker.internal:11434| ollama[[Ollama on host<br/>GPU or CPU]]
-    searx --> internet((Internet))
-```
+![Open WebUI setup: Open WebUI orchestrates Ollama (on the host, using the GPU), postgres/pgvector, Docling, Redis, SearXNG and Open Terminal](OpenWebUI_Setup_v0.34.png)
 
-| Service         | Container             | Host port | Purpose                              |
+| Service         | Container             | Port      | Purpose                              |
 |-----------------|-----------------------|-----------|--------------------------------------|
 | `open-webui`    | `open-webui`          | 3000      | Web UI and API                       |
-| `postgres`      | `open-webui-postgres` | –         | Main DB and vector DB (pgvector)     |
-| `redis`         | `open-webui-redis`    | –         | App state, token revocation, WebSockets |
+| `postgres`      | `open-webui-postgres` | 5432 (internal, SQL) | Main DB and vector DB (pgvector) |
+| `redis`         | `open-webui-redis`    | 6379 (internal, RESP) | App state, token revocation, WebSockets |
 | `docling`       | `open-webui-docling`  | 5001      | Document conversion / OCR (+ UI)     |
 | `searxng`       | `open-webui-searxng`  | 8081      | Private metasearch for web search    |
 | `open-terminal` | `open-terminal`       | 8000      | Sandboxed shell for the model        |
 | Ollama (host)   | –                     | 11434     | LLM inference and embeddings         |
+
+"Internal" ports are only reachable inside the Docker network `openwebui-net` and are
+not published on the host. All other ports are published on the host.
 
 ## Repository Layout
 
@@ -104,6 +97,16 @@ flowchart LR
 Ollama runs directly on the Ubuntu host so it can use the GPU (ROCm) without passing
 the GPU into Docker. Open WebUI reaches it through `host.docker.internal:11434`
 (mapped via `extra_hosts: host-gateway`).
+
+Installation (see [ollama.com/download/linux](https://ollama.com/download/linux)):
+
+```bash
+curl -fsSL https://ollama.com/install.sh | sh
+```
+
+The script installs Ollama, creates the `ollama` user and the `ollama.service` systemd
+unit, and starts the service. Check it with `systemctl status ollama` and
+`ollama --version`.
 
 Requirements on the host:
 
