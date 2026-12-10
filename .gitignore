@@ -8,6 +8,7 @@
 !README.md
 !LICENSE
 !/backup.sh
+!/OpenWebUI_Setup_v0.34.png
 
 # Templates without secrets (top level only)
 !/*.example
