@@ -1,9 +1,11 @@
-# TEMPLATE - one compose file for both hardware variants:
+# TEMPLATE - one compose file for all hardware variants:
 #   gpu: Ollama on the host uses a GPU (e.g. Ryzen 9 9950X, 64 GB RAM + AMD R9700
 #        32 GB via ROCm) -> system RAM/CPU are free for the containers, bigger
 #        models, more context
 #   cpu: Ollama on the host runs CPU-only (e.g. Core Ultra, 16 cores, 32 GB RAM)
 #        -> models share system RAM with the containers, smaller tuning values
+#   minimal: demo only, e.g. a VM with 4 vCPU / 8 GB RAM, tiny models (CPU-only),
+#        no reranker, fast table mode
 #
 # The containers themselves never access the GPU - only Ollama on the host does.
 # The variant therefore only changes tuning values, all of which are variables
@@ -18,7 +20,7 @@
 #
 # Usage:
 #   cp docker-compose.yml.example docker-compose.yml
-#   cp .env.example .env        # fill in the secrets, enable the gpu OR cpu block
+#   cp .env.example .env        # fill in the secrets, enable ONE profile block
 #   mkdir -p searxng && cp templates/searxng/settings.yml.example searxng/settings.yml
 #   docker compose config       # check the rendered values
 #   docker compose up -d
@@ -215,12 +217,14 @@ services:
 
       # Mixed documents: force_ocr=false -> digital PDFs use the text layer (fast),
       # only scans/images go through Tesseract. deu first (mostly German invoices).
-      DOCLING_PARAMS: '{"do_ocr": true, "ocr_engine": "tesseract", "ocr_lang": ["deu", "eng"], "force_ocr": false, "pdf_backend": "dlparse_v4", "table_mode": "accurate", "pipeline": "standard"}'
+      # table_mode: accurate (gpu/cpu) | fast (minimal - much less CPU/RAM)
+      DOCLING_PARAMS: '{"do_ocr": true, "ocr_engine": "tesseract", "ocr_lang": ["deu", "eng"], "force_ocr": false, "pdf_backend": "dlparse_v4", "table_mode": "${DOCLING_TABLE_MODE:-accurate}", "pipeline": "standard"}'
 
       # --- RAG tuning ---
       # gpu: chunk 600 / top-K 20, reranker passes the best 10 - balanced for invoices
       #      AND router configs; cheap thanks to the GPU + large model context window.
       # cpu: chunk 1000 / top-K 6 - keeps the context small enough for a ~8B model.
+      # minimal: chunk 500 / top-K 4 - ~2k tokens, fits a 4k context of a ~1-2B model.
       RAG_TEXT_SPLITTER: token
       ENABLE_MARKDOWN_HEADER_TEXT_SPLITTER: "true"
       CHUNK_SIZE: "${RAG_CHUNK_SIZE:-600}"
@@ -231,13 +235,15 @@ services:
       # Hybrid search (BM25 + vector) + reranker: biggest quality lever, especially
       # for exact terms (invoice numbers, interface names, IPs). The reranker runs
       # on the CPU inside the container (~1-2 GB RAM, downloaded on first start).
-      ENABLE_RAG_HYBRID_SEARCH: "true"
+      # minimal: "false" -> the reranker is not loaded at all (RAG_TOP_K_RERANKER unused).
+      ENABLE_RAG_HYBRID_SEARCH: "${ENABLE_RAG_HYBRID_SEARCH:-true}"
       RAG_RERANKING_MODEL: BAAI/bge-reranker-v2-m3
       RAG_RELEVANCE_THRESHOLD: "0"
 
       # Embeddings via Ollama. Pull the model on the host first (ollama pull <model>).
       # gpu: bge-m3, batch 64 - stronger multilingual retrieval, uses the GPU well.
       # cpu: qwen3-embedding:0.6b, batch 32 - lighter on CPU/RAM.
+      # minimal: qwen3-embedding:0.6b, batch 16.
       # Changing the model -> re-index ALL knowledge bases!
       RAG_EMBEDDING_ENGINE: ollama
       RAG_EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-bge-m3}
