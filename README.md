@@ -28,7 +28,8 @@ choice only changes tuning values (see [GPU vs. CPU-only](#gpu-vs-cpu-only)).
 | OS        | Ubuntu 26.04 LTS |
 
 The CPU's integrated graphics (gfx1036, 2 GB shared memory) also shows up as ROCm
-device 1. Ollama ignores it on its own, so nothing needs to be configured.
+device 1. The Ollama service override pins Ollama to the R9700 with
+`ROCR_VISIBLE_DEVICES` (see [Getting Started](#getting-started)).
 
 The stack previously ran on a mini PC (Geekom GT1 Mega, Core Ultra 9 185H, 32 GB RAM)
 with the R9700 as an external GPU in a Razer Core X V2 (Thunderbolt). That eGPU setup
@@ -110,7 +111,8 @@ unit, and starts the service. Check it with `systemctl status ollama` and
 
 Requirements on the host:
 
-- Ollama must listen on all interfaces: `OLLAMA_HOST=0.0.0.0` (e.g. in a systemd override).
+- Ollama must listen on all interfaces: `OLLAMA_HOST=0.0.0.0`. This and the other service
+  settings are set in a systemd override, see [Getting Started](#getting-started).
 - Pull the models used by the stack:
   ```bash
   ollama pull bge-m3              # embeddings (gpu profile)
@@ -241,16 +243,72 @@ run code or install packages with apt/pip/npm.
 
 ## Getting Started
 
-1. Prepare Ollama on the host (see [Ollama](#ollama-host-not-a-container)).
-2. Create the local configuration from the templates:
+1. Install Ollama on the host and pull the models (see [Ollama](#ollama-host-not-a-container)).
+   Then configure the service with a systemd override:
    ```bash
+   sudo EDITOR=vim systemctl edit ollama   # writes /etc/systemd/system/ollama.service.d/override.conf
+   ```
+   **gpu** profile (R9700 host):
+   ```ini
+   [Service]
+   Environment="OLLAMA_HOST=0.0.0.0:11434"
+   Environment="OLLAMA_CONTEXT_LENGTH=32768"
+   Environment="OLLAMA_KEEP_ALIVE=30m"
+   Environment="OLLAMA_MAX_LOADED_MODELS=4"
+   # Use only the R9700 (ROCm UUID); the iGPU (gfx1036) stays out
+   Environment="ROCR_VISIBLE_DEVICES=GPU-4dadd47eb3d3a30d"
+   # Vulkan off: otherwise Ollama skips ROCm or uses the iGPU
+   Environment="OLLAMA_VULKAN=0"
+   # Disable cloud models (=1). Leave it off while *:cloud models are in use
+   #Environment="OLLAMA_NO_CLOUD=1"
+   # Flash Attention + quantized KV cache (half the VRAM for the context)
+   Environment="OLLAMA_FLASH_ATTENTION=1"
+   Environment="OLLAMA_KV_CACHE_TYPE=q8_0"
+   ```
+   The UUID is specific to the card. Look up your own with
+   `rocminfo | grep -o 'GPU-[0-9a-f]*'`.
+
+   **cpu** and **minimal** profiles: use the same file, but leave out
+   `ROCR_VISIBLE_DEVICES` and `OLLAMA_VULKAN` (there is no GPU) and change these values:
+
+   | Variable | gpu | cpu | minimal | Why |
+   |----------|-----|-----|---------|-----|
+   | `OLLAMA_CONTEXT_LENGTH` | 32768 | 16384 | 4096 | the KV cache lives in RAM without a GPU. 16k still fits 6 × 1000-token RAG chunks plus the chat; the minimal profile is sized for a 4k context |
+   | `OLLAMA_MAX_LOADED_MODELS` | 4 | 3 | 2 | cpu: chat + task + embedding model. minimal: `qwen3:1.7b` (chat and task) + embedding model |
+   | `ROCR_VISIBLE_DEVICES` / `OLLAMA_VULKAN` | set | – | – | GPU only |
+
+   `OLLAMA_HOST`, `OLLAMA_KEEP_ALIVE`, `OLLAMA_FLASH_ATTENTION` and
+   `OLLAMA_KV_CACHE_TYPE` stay the same in all profiles (on CPU, the q8_0 KV cache halves
+   the RAM for the context). `systemctl edit` reloads systemd; restart Ollama and check:
+   ```bash
+   sudo systemctl restart ollama
+   systemctl show ollama -p Environment
+   ollama ps                    # PROCESSOR column: "100% GPU" on the gpu profile
+   ```
+2. Clone the repository and create the local configuration from the templates:
+   ```bash
+   git clone https://github.com/stephan96/my-open-webui.git
+   cd my-open-webui
    cp docker-compose.yml.example docker-compose.yml
    cp .env.example .env
    mkdir -p searxng
    cp templates/searxng/settings.yml.example searxng/settings.yml
    ```
-3. Edit `.env`: set every `change-me` value (e.g. `openssl rand -hex 32`) and choose the
-   hardware profile. Also replace `secret_key` in `searxng/settings.yml`.
+   Compose derives the volume names from the folder name. Pass a different folder name
+   to `git clone` if you want other volume names.
+3. Replace every `change-me` with a random value (`openssl rand -hex 32`). The SearXNG
+   secret goes into both `.env` (`SEARXNG_SECRET`) and `searxng/settings.yml`
+   (`secret_key`). Hex values are also safe in the Postgres connection URLs.
+   ```bash
+   for key in POSTGRES_PASSWORD WEBUI_SECRET_KEY OPEN_TERMINAL_API_KEY; do
+     sed -i "s/^${key}=change-me$/${key}=$(openssl rand -hex 32)/" .env
+   done
+   SEARXNG_SECRET=$(openssl rand -hex 32)
+   sed -i "s/^SEARXNG_SECRET=change-me$/SEARXNG_SECRET=${SEARXNG_SECRET}/" .env
+   sed -i "s/secret_key: \"change-me\"/secret_key: \"${SEARXNG_SECRET}\"/" searxng/settings.yml
+   grep -n change-me .env searxng/settings.yml   # no output = all replaced
+   ```
+   Then edit `.env`: choose the hardware profile and set `SEARXNG_BASE_URL`.
 
    > The SearXNG container takes ownership of `searxng/` (UID 977) on its first start.
    > After that, editing `searxng/settings.yml` needs `sudo`. That's why the template is
