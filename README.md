@@ -114,7 +114,7 @@ Requirements on the host:
 - Pull the models used by the stack:
   ```bash
   ollama pull bge-m3              # embeddings (gpu profile)
-  ollama pull qwen3-embedding:0.6b  # embeddings (cpu profile)
+  ollama pull qwen3-embedding:0.6b  # embeddings (cpu and minimal profile)
   ollama pull qwen3:1.7b          # task model (titles, tags, search queries)
   # plus your chat model(s), e.g. a gemma/qwen variant that fits your VRAM/RAM
   ```
@@ -186,8 +186,8 @@ Image: `quay.io/docling-project/docling-serve:latest`.
 (PDF, Office, images) to structured Markdown, including tables and OCR for scanned
 pages. It replaces Apache Tika, which was removed.
 
-- `mem_limit` (20 GB gpu, 12 GB cpu) protects the host from OOM on large OCR jobs.
-- 3 conversion workers × 5 threads on the 9950X (cpu profile: 2 × 6), set through
+- `mem_limit` (20 GB gpu, 12 GB cpu, 4 GB minimal) protects the host from OOM on large OCR jobs.
+- 3 conversion workers × 5 threads on the 9950X (cpu profile: 2 × 6, minimal: 1 × 2), set through
   `DOCLING_SERVE_ENG_LOC_NUM_WORKERS` and `OMP_NUM_THREADS`/`MKL_NUM_THREADS`, so that
   cores remain for Postgres, the reranker, and (cpu profile) Ollama.
 - `UVICORN_WORKERS` **must stay at 1**: there is no shared task state between workers,
@@ -266,22 +266,30 @@ run code or install packages with apt/pip/npm.
 
 ## GPU vs. CPU-only
 
-Ollama runs on the host in both setups, so the containers are the same. Only the
+Ollama runs on the host in all setups, so the containers are the same. Only the
 resource tuning differs:
 
-| Setting | gpu | cpu | Why |
-|---------|-----|-----|-----|
-| Postgres `shared_buffers` / `effective_cache_size` | 3GB / 24GB | 2GB / 6GB | with a GPU, models live in VRAM and RAM is free (64 GB host) |
-| Postgres `maintenance_work_mem` / `work_mem` | 2GB / 48MB | 1GB / 32MB | same |
-| Docling `mem_limit` / workers × threads | 20g / 3 × 5 | 12g / 2 × 6 | CPU and RAM are free with a GPU |
-| `CHUNK_SIZE` / `CHUNK_OVERLAP` | 600 / 80 | 1000 / 100 | smaller chunks keep config stanzas focused |
-| `RAG_TOP_K` / `RAG_TOP_K_RERANKER` | 20 / 10 | 6 / 6 | big models allow more context; ~8B models need less |
-| `RAG_EMBEDDING_MODEL` / batch | bge-m3 / 64 | qwen3-embedding:0.6b / 32 | stronger vs. lighter embeddings |
-| Title and tag generation | on | off | saves Ollama load on CPU |
+| Setting | gpu | cpu | minimal | Why |
+|---------|-----|-----|---------|-----|
+| Postgres `shared_buffers` / `effective_cache_size` | 3GB / 24GB | 2GB / 6GB | 256MB / 1GB | with a GPU, models live in VRAM and RAM is free (64 GB host) |
+| Postgres `maintenance_work_mem` / `work_mem` | 2GB / 48MB | 1GB / 32MB | 256MB / 16MB | same |
+| Docling `mem_limit` / workers × threads | 20g / 3 × 5 | 12g / 2 × 6 | 4g / 1 × 2 | CPU and RAM are free with a GPU |
+| Docling `table_mode` | accurate | accurate | fast | accurate table detection is the most CPU-heavy part |
+| `CHUNK_SIZE` / `CHUNK_OVERLAP` | 600 / 80 | 1000 / 100 | 500 / 50 | smaller chunks keep config stanzas focused |
+| `RAG_TOP_K` / `RAG_TOP_K_RERANKER` | 20 / 10 | 6 / 6 | 4 / – | big models allow more context; ~8B models need less, 1–2B models with 4k context even less |
+| Hybrid search + reranker | on | on | off | without hybrid search the reranker (~1–2 GB RAM) is not loaded |
+| `RAG_EMBEDDING_MODEL` / batch | bge-m3 / 64 | qwen3-embedding:0.6b / 32 | qwen3-embedding:0.6b / 16 | stronger vs. lighter embeddings |
+| Title and tag generation | on | off | off | saves Ollama load on CPU |
 
 In the compose template, all of these are variables. Keep **exactly
-one** of the two blocks in `.env` active (the gpu values are also the defaults in the
+one** of the three blocks in `.env` active (the gpu values are also the defaults in the
 compose file). Then recreate the containers with `docker compose up -d`.
+
+The **minimal** profile is for demos only, e.g. a VM with 4 vCPU, 8 GB RAM and
+~40 GB disk (the images alone are several GB), with Ollama CPU-only in the same VM.
+Use a tiny chat model such as `qwen3:1.7b` and keep `TASK_MODEL` on the same model,
+so that only one chat model has to stay loaded. Expect slow answers and basic RAG
+quality.
 
 > **Switching profiles changes the embedding model.** Re-index all knowledge bases
 > afterwards: vectors from different models are not comparable, even though both
