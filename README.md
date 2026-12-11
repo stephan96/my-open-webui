@@ -56,6 +56,11 @@ are sized for the new host; the cpu profile still matches a 32 GB machine withou
   - [Shared settings: network, volumes, logging](#shared-settings-network-volumes-logging)
 - [Getting Started](#getting-started)
 - [GPU vs. CPU-only](#gpu-vs-cpu-only)
+- [First Tests](#first-tests)
+  - [Chat](#chat)
+  - [Open Terminal](#open-terminal-1)
+  - [Agent](#agent)
+  - [Platform](#platform)
 - [Configuration Notes](#configuration-notes)
 - [Operations](#operations)
 - [Backup & Restore](#backup--restore)
@@ -352,6 +357,136 @@ quality.
 > **Switching profiles changes the embedding model.** Re-index all knowledge bases
 > afterwards: vectors from different models are not comparable, even though both
 > have 1024 dimensions.
+
+## First Tests
+
+Short checks that show what you can do with the stack once it is running.
+
+- **Chat**: the model answers, possibly with retrieved context (web search, documents).
+- **Open Terminal**: the model does one clear task in the sandbox.
+- **Agent**: the model plans several steps and reacts to the results.
+- **Platform**: what the stack does around the chat.
+
+### Chat
+
+#### Chat with a Local Model
+
+To be completed.
+
+#### Web Search with SearXNG
+
+To be completed.
+
+#### Chat with a Document (RAG with Docling)
+
+To be completed.
+
+#### Knowledge Base: Ask Questions across Several Documents
+
+To be completed.
+
+#### OCR of a Scanned PDF with Docling
+
+To be completed.
+
+### Open Terminal
+
+#### Hello World in Python
+
+The model writes a Python script in the Open Terminal sandbox and runs it there.
+
+Requirements: the Open Terminal key is entered (step 6 of
+[Getting Started](#getting-started)) and the chat uses a model that supports tool calling
+(here `qwen3.6:35b-a3b`).
+
+Prompt in a new chat:
+
+```text
+Create a hello world python script and run it in open terminal.
+```
+
+The model creates `/home/user/hello.py`, runs it with `python3 /home/user/hello.py`
+and shows the output `Hello, World!`:
+
+![Open WebUI chat: the model creates /home/user/hello.py in Open Terminal and runs it, output "Hello, World!"](docs/images/first-test-open-terminal-hello-world.png)
+
+Check on the host that the file really exists in the sandbox (the home directory is the
+`openwebui_v2_terminal_data` volume, so the file survives a restart):
+
+<pre>
+stephan@llm-srv1 ~ $ docker exec open-terminal ls -la /home/user/
+total 96
+drwx------ 8 user user  4096 Dec 11 09:00 .
+drwxr-xr-x 1 root root  4096 Nov 29 14:57 ..
+-rw------- 1 user user     0 Dec 11 09:00 .ICEauthority
+-rw------- 1 user user   235 Jul  5 10:35 .bash_history
+-rw-r--r-- 1 user user   220 May  9  2026 .bash_logout
+-rw-r--r-- 1 user user  3526 May  9  2026 .bashrc
+drwxr-xr-x 4 user user  4096 Dec 11 09:00 .cache
+drwx------ 5 user user  4096 Dec 11 09:00 .config
+drwx------ 3 user user  4096 Dec 11 09:00 .dbus
+drwx------ 3 user user  4096 Dec 11 09:00 .gnupg
+-rw-r--r-- 1 user user 12288 Jul  5 10:19 .hello.py.swp
+drwxr-xr-x 5 user user  4096 Dec 11 09:00 .local
+-rw-r--r-- 1 user user   807 May  9  2026 .profile
+-rw------- 1 user user   944 Jul  5 10:19 .viminfo
+drwxr-xr-x 2 user user  4096 Dec 11 09:00 Desktop
+-rw-r--r-- 1 user user  1363 Sep 28 13:51 config_vrp1.txt
+-rw-r--r-- 1 user user  2131 Sep 28 11:35 config_vrp_isis_ipv6.cfg
+-rw-r--r-- 1 user user  1428 Sep 28 13:51 config_xrd1.txt
+-rw-r--r-- 1 user user  1428 Sep 28 13:51 config_xrd2.txt
+-rw-r--r-- 1 user user  3879 Sep 28 11:35 config_xrd_isis_ipv6.cfg
+<mark>-rwxr-xr-x 1 user user    23 Dec 11 09:00 hello.py</mark>
+-rw-r--r-- 1 user user    21 Sep  7 10:45 hello2.py
+-rw-r--r-- 1 user user   535 Sep 19 19:36 vrp1_config_draft.txt
+</pre>
+
+The new `hello.py` (highlighted) is 23 bytes, `print("Hello, World!")` plus a newline.
+The other files are from earlier sessions.
+
+#### Install a Package and Analyze a File
+
+To be completed.
+
+#### Create a Chart and Download It
+
+To be completed.
+
+### Agent
+
+#### Write, Run and Fix a Script
+
+To be completed.
+
+#### Research and Write a Report
+
+To be completed.
+
+#### Use the Browser in the Sandbox
+
+To be completed.
+
+#### Review a Router Config
+
+To be completed.
+
+#### Build Your Own Agent in Workspace → Models
+
+To be completed.
+
+#### Connect an External Tool Server (OpenAPI/MCP): wirehand
+
+To be completed.
+
+### Platform
+
+#### Task Model: Automatic Chat Titles and Tags
+
+To be completed.
+
+#### Several Users at Once (Redis)
+
+To be completed.
 
 ## Configuration Notes
 

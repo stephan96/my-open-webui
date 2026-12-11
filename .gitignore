@@ -9,6 +9,9 @@
 !LICENSE
 !/backup.sh
 !/OpenWebUI_Setup_v0.34.png
+!/docs/
+!/docs/images/
+!/docs/images/*.png
 
 # Templates without secrets (top level only)
 !/*.example
